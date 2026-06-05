@@ -18,6 +18,7 @@ METADATA = BUILD / "metadata.yaml"
 CSS = BUILD / "epub.css"
 EPUB = ROOT / "The_M8_Companion.epub"
 BASE_URL = "https://cs.uwaterloo.ca/~plragde/flane/TM8C/"
+LARGE_PNG_THRESHOLD = 256 * 1024
 
 
 def soup_for(path: Path) -> BeautifulSoup:
@@ -54,7 +55,12 @@ def retag_heading(tag: Tag, offset: int) -> None:
     tag.name = f"h{max(1, min(6, level + offset))}"
 
 
-def clean_content(path: Path, file_to_id: dict[str, str], source_files: set[str]) -> str:
+def clean_content(
+    path: Path,
+    file_to_id: dict[str, str],
+    source_files: set[str],
+    optimized_images: dict[str, str],
+) -> str:
     soup = soup_for(path)
     main = soup.select_one("div.main")
     if not main:
@@ -100,6 +106,11 @@ def clean_content(path: Path, file_to_id: dict[str, str], source_files: set[str]
         for source in audio.find_all("source", src=True):
             if str(source["src"]).lower().endswith(".wav"):
                 source["type"] = "audio/wav"
+
+    for image in main.find_all("img", src=True):
+        src = str(image["src"])
+        if src in optimized_images:
+            image["src"] = optimized_images[src]
 
     section = soup.new_tag("section")
     section["data-source"] = path.name
@@ -149,18 +160,69 @@ tt {
     )
 
 
+def optimized_image_map(files: list[str]) -> dict[str, str]:
+    images: dict[str, str] = {}
+    for file in files:
+        soup = soup_for(ROOT / file)
+        main = soup.select_one("div.main")
+        if not main:
+            continue
+        for image in main.find_all("img", src=True):
+            src = str(image["src"])
+            path = ROOT / src
+            if (
+                path.suffix.lower() == ".png"
+                and path.is_file()
+                and path.stat().st_size > LARGE_PNG_THRESHOLD
+            ):
+                images[src] = f"{path.stem}.jpg"
+    return images
+
+
+def write_optimized_images(images: dict[str, str]) -> None:
+    if not images:
+        return
+
+    magick = shutil.which("magick")
+    if not magick:
+        raise RuntimeError("ImageMagick is required to optimize large PNG images")
+
+    for src, dest in images.items():
+        subprocess.run(
+            [
+                magick,
+                str(ROOT / src),
+                "-auto-orient",
+                "-strip",
+                "-colorspace",
+                "sRGB",
+                "-resize",
+                "1800x1800>",
+                "-quality",
+                "82",
+                str(BUILD / dest),
+            ],
+            check=True,
+        )
+
+
 def build() -> None:
     index_soup = soup_for(ROOT / "index.html")
     files = chapter_files(index_soup)
     source_files = set(files)
     file_to_id = {name: first_heading_id(ROOT / name) for name in files}
+    optimized_images = optimized_image_map(files)
 
     if BUILD.exists():
         shutil.rmtree(BUILD)
     BUILD.mkdir()
     write_support_files()
+    write_optimized_images(optimized_images)
 
-    body = "\n".join(clean_content(ROOT / name, file_to_id, source_files) for name in files)
+    body = "\n".join(
+        clean_content(ROOT / name, file_to_id, source_files, optimized_images)
+        for name in files
+    )
     BOOK_HTML.write_text(
         f"""<!doctype html>
 <html>
