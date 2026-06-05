@@ -12,6 +12,7 @@ from bs4.element import Tag
 
 
 ROOT = Path(__file__).resolve().parent
+SOURCE = ROOT / "source" / "cs.uwaterloo.ca" / "~plragde" / "flane" / "TM8C"
 BUILD = ROOT / "build"
 BOOK_HTML = BUILD / "book.html"
 METADATA = BUILD / "metadata.yaml"
@@ -127,7 +128,16 @@ author:
   - Prabhakar Ragde
   - Brian Simpson
 language: en-US
-rights: Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International License
+rights: >-
+  Source material copyright Prabhakar Ragde and Brian Simpson.
+  Licensed under the Creative Commons Attribution-NonCommercial-ShareAlike
+  4.0 International License:
+  https://creativecommons.org/licenses/by-nc-sa/4.0/
+source: https://cs.uwaterloo.ca/~plragde/flane/TM8C/
+description: >-
+  EPUB adaptation from the public HTML edition. The build removes web
+  navigation chrome, rewrites links for EPUB navigation, and converts large
+  PNG images to JPEG for file size.
 ---
 """,
         encoding="utf-8",
@@ -163,13 +173,13 @@ tt {
 def optimized_image_map(files: list[str]) -> dict[str, str]:
     images: dict[str, str] = {}
     for file in files:
-        soup = soup_for(ROOT / file)
+        soup = soup_for(SOURCE / file)
         main = soup.select_one("div.main")
         if not main:
             continue
         for image in main.find_all("img", src=True):
             src = str(image["src"])
-            path = ROOT / src
+            path = SOURCE / src
             if (
                 path.suffix.lower() == ".png"
                 and path.is_file()
@@ -191,7 +201,7 @@ def write_optimized_images(images: dict[str, str]) -> None:
         subprocess.run(
             [
                 magick,
-                str(ROOT / src),
+                str(SOURCE / src),
                 "-auto-orient",
                 "-strip",
                 "-colorspace",
@@ -207,10 +217,13 @@ def write_optimized_images(images: dict[str, str]) -> None:
 
 
 def build() -> None:
-    index_soup = soup_for(ROOT / "index.html")
+    if not (SOURCE / "index.html").is_file():
+        raise RuntimeError("Source files are missing. Run ./fetch_source.sh first.")
+
+    index_soup = soup_for(SOURCE / "index.html")
     files = chapter_files(index_soup)
     source_files = set(files)
-    file_to_id = {name: first_heading_id(ROOT / name) for name in files}
+    file_to_id = {name: first_heading_id(SOURCE / name) for name in files}
     optimized_images = optimized_image_map(files)
 
     if BUILD.exists():
@@ -220,7 +233,7 @@ def build() -> None:
     write_optimized_images(optimized_images)
 
     body = "\n".join(
-        clean_content(ROOT / name, file_to_id, source_files, optimized_images)
+        clean_content(SOURCE / name, file_to_id, source_files, optimized_images)
         for name in files
     )
     BOOK_HTML.write_text(
@@ -253,7 +266,7 @@ def build() -> None:
         "--toc-depth=3",
         "--split-level=1",
         "--resource-path",
-        f"{ROOT}:{BUILD}",
+        f"{SOURCE}:{BUILD}",
         "--embed-resources",
     ]
     subprocess.run(cmd, check=True)
@@ -262,5 +275,8 @@ def build() -> None:
 if __name__ == "__main__":
     try:
         build()
+    except RuntimeError as error:
+        print(f"error: {error}", file=sys.stderr)
+        sys.exit(1)
     except subprocess.CalledProcessError as error:
         sys.exit(error.returncode)
